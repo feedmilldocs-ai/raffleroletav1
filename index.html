@@ -233,6 +233,45 @@ ul#nlist .rm.ask{background:#d1506a;color:#fff;border-color:#d1506a}
 .sub-h.danger{color:#b0405a;margin-top:22px;padding-top:14px;border-top:1px solid #f0e6cd}
 #sndBody{margin-top:14px;padding-top:6px;border-top:1px solid #f0e6cd}
 #sndBody[hidden]{display:none}
+@media(max-width:600px){.tvbtns .ghost{font-size:11px;padding:5px 8px}#stage .wrap{margin-top:34px}}
+
+/* ---- mobile / phone fix: walang patong-patong ---- */
+html,body{overscroll-behavior:none;-webkit-text-size-adjust:100%}
+@supports(height:100dvh){html,body,.app{height:100dvh}}
+@media(max-width:820px),(max-height:520px){
+  /* ang mga button sa taas ay nasa loob na ng daloy (hindi na nakalutang sa ibabaw ng roleta) */
+  .app:not(.tv):not(.display) .tvbtns{position:static;order:-1;width:100%;flex:none;justify-content:flex-end;flex-wrap:wrap;gap:6px;padding:0 2px 4px}
+  .stage{justify-content:flex-start;padding:8px 8px 4px}
+  #stage .wrap{margin-top:0;min-height:0}
+  .tvbtns .ghost{font-size:12px;padding:7px 10px}
+  .bar{flex:none;padding:8px 0 6px}
+  .spin{padding:12px 38px;font-size:17px}
+  .panel{min-height:0;padding:16px 12px 28px;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+  .card{padding:14px 12px 12px}
+  /* 16px para hindi mag-auto-zoom ang iPhone kapag nag-type */
+  textarea,.srch input,.addrow input,.lbox input,select.ghost{font-size:16px}
+  .row{gap:6px}
+  .row .ghost{flex:1 1 auto}
+  .row>label{min-width:0;overflow-wrap:anywhere}
+  .row select.ghost{flex:1 1 140px;min-width:0}
+  ul#nlist{max-height:240px}
+  ol#hist{max-height:28vh}
+  .win{min-width:0;width:92vw;padding:24px 16px;outline-offset:-10px}
+  .win .k{letter-spacing:.25em;gap:.6em}
+  .win .k::before,.win .k::after{width:clamp(16px,8vw,60px)}
+  .win .nm{font-size:clamp(30px,11vw,72px);overflow-wrap:anywhere}
+  .mbox{padding:20px 18px;max-width:92vw}
+  .mbox .row .ghost,.mbox .row .spin{flex:1 1 100%}
+  .toast{max-width:90vw;text-align:center;border-radius:16px;bottom:calc(14px + env(safe-area-inset-bottom,0px))}
+  .dhint{max-width:90vw}
+}
+@media(max-width:820px){.app{grid-template-rows:60fr 40fr}}
+@media(max-width:820px) and (max-height:700px){.app{grid-template-rows:66fr 34fr}}
+/* landscape na phone: roleta sa kaliwa, panel sa kanan */
+@media(max-height:520px) and (min-width:560px){
+  .app{grid-template-columns:1fr minmax(260px,42vw);grid-template-rows:none}
+  .panel{border-left:1px solid var(--line);border-top:0}
+}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
@@ -261,6 +300,7 @@ ul#nlist .rm.ask{background:#d1506a;color:#fff;border-color:#d1506a}
   <main class="stage" id="stage">
     <div class="title">Raffle Roleta<small id="sub"></small></div>
     <div class="tvbtns">
+      <select class="ghost langsel" aria-label="Language" title="Language"><option value="en">🌐 English</option><option value="tl">🌐 Tagalog</option></select>
       <button class="ghost" id="snd" title="Tunog">🔊</button>
       <button class="ghost" id="tvBtn">⛶ Buong screen (TV)</button>
     </div>
@@ -442,8 +482,9 @@ function pushCloud(){
 }
 function saveCloud(){if(!sb||DISPLAY)return;dirty=true;clearTimeout(dataT);dataT=setTimeout(pushCloud,500)}
 function flushCloud(){clearTimeout(dataT);return pushCloud()}
+let unsaved=false,inT=0;
 function save(){
-  lastUt=Date.now();
+  unsaved=false;lastUt=Date.now();
   try{localStorage.setItem(STORE,JSON.stringify(snap(lastUt)))}catch(e){if(GUEST)toast('Hindi ma-save sa device na ito')}
   saveCloud();
 }
@@ -1144,10 +1185,10 @@ $('lguest').onclick=()=>{
 $('glogin').onclick=()=>{if(spinning){toast('Hintayin munang matapos ang ikot');return}save();try{localStorage.removeItem(GUEST_FLAG)}catch(e){}location.reload()};
 if(DISPLAY)$('lguest').style.display='none';
 // guest: i-save habang nagta-type at bago umalis
-$('names').addEventListener('input',()=>{if(GUEST)save()});
+$('names').addEventListener('input',()=>{if(DISPLAY)return;unsaved=true;clearTimeout(inT);inT=setTimeout(save,400)});
 $('dram').addEventListener('change',()=>save());$('autoshuf').addEventListener('change',()=>save());
-document.addEventListener('visibilitychange',()=>{if(GUEST&&document.visibilityState==='hidden')save()});
-addEventListener('pagehide',()=>{if(GUEST)save()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&!DISPLAY&&(GUEST||unsaved))save()});
+addEventListener('pagehide',()=>{if(!DISPLAY&&(GUEST||unsaved))save()});
 $('lout').onclick=$('logout').onclick=async()=>{try{await flushCloud()}catch(e){}try{await sb.auth.signOut()}catch(e){location.reload()}};
 $('lshow').onclick=()=>{const p=$('lpass'),h=p.type==='password';p.type=h?'text':'password';$('lshow').textContent=h?'Itago':'Ipakita'};
 ['lemail','lpass'].forEach(id=>$(id).addEventListener('keydown',e=>{if(e.key==='Enter')$('lgo').click()}));
@@ -1375,7 +1416,6 @@ function setLang(l){
 document.querySelectorAll('.langsel').forEach(x=>x.onchange=()=>{setLang(x.value);render();draw()});
 setLang(LANG);
 const hadLocal=restore();durTxt();
-if(!hadLocal&&!$('names').value)$('names').value='Maria Santos\nJuan Dela Cruz\nAna Reyes\nPedro Garcia\nLiza Mendoza\nMark Villanueva\nCarla Bautista\nJose Ramos';
 buildPool();size();initSync();recalcMute();
 })();
 </script>
