@@ -349,7 +349,7 @@ html,body{overscroll-behavior:none;-webkit-text-size-adjust:100%}
       <div class="row" style="margin-top:0"><button class="ghost" id="instBtn" style="display:none">⬇ I-install ang app</button></div>
       <div class="hint" id="instHint" style="margin-top:0"></div>
       <div class="sub-h sep">Bilis ng ikot</div>
-      <div class="row" style="margin-top:0"><label>Mabilis</label><input type="range" id="dur" min="3" max="25" step="1" value="8"><label>Mabagal</label></div>
+      <div class="row" style="margin-top:0"><label>Mabilis</label><input type="range" id="dur" min="3" max="25" step="1" value="23"><label>Mabagal</label></div>
       <div class="hint" id="durTxt"></div>
       <div class="row"><label><input type="checkbox" id="zoomchk" checked> I-zoom ang pangalan habang umiikot (yung tapat ng pointer lang ang makikita)</label></div>
     
@@ -411,7 +411,7 @@ const GUEST_FLAG='raffle-guest';
 let GUEST=false;try{GUEST=!DISPLAY&&localStorage.getItem(GUEST_FLAG)==='1'}catch(e){}
 const STORE=GUEST?'raffle-guest-v1':'raffle-v1';
 function sbErr(e){const m=(e&&(e.message||e.details||e.hint))||String(e);console.warn('Supabase: '+m);const d=document.getElementById('dstat');if(d&&!DISPLAY)d.textContent='Supabase error: '+m}
-let pool=[],history=[],rot=0,spinning=false,muted=false,vol=.7,dur=8;
+let pool=[],history=[],rot=0,spinning=false,muted=false,vol=.7,dur=23;
 let userMuted=false,soundMode='pc',tvSound=false,unlocked=false,winDram=null,winStyle=null;
 let stateRef=null,live=false,stateObj={},gotFirst=false,lastSpin=null,lastClose=0;
 const cv=$('wheel'),ctx=cv.getContext('2d');
@@ -442,7 +442,7 @@ function zoomOn(on){$('app').classList.toggle('zspin',on&&!DISPLAY);zoomTo(on?1:
 function snap(ts){return{t:$('names').value,h:history,d:dur,v:vol,z:$('zoomchk').checked,tk:$('tickchk').checked,te:$('tens').value,ds:$('dstyle').value,ts:$('tickstyle').value,dr:$('dram').checked,as:$('autoshuf').checked,ut:ts}}
 function applySnap(d){
   if(typeof d.t==='string')$('names').value=d.t;
-  history=Array.isArray(d.h)?d.h:[];dur=d.d||8;vol=d.v??.7;
+  history=Array.isArray(d.h)?d.h:[];dur=d.d||23;vol=d.v??.7;
   $('dur').value=dur;$('vol').value=Math.round(vol*100);
   $('zoomchk').checked=d.z!==false;$('tickchk').checked=d.tk!==false;
   $('dram').checked=d.dr!==false;$('autoshuf').checked=d.as!==false;
@@ -1061,10 +1061,21 @@ function copyText(){
 }
 
 function shuffleNames(){
-  const lines=$('names').value.split(/\r?\n/).map(l=>l.trim()).filter(l=>l!=='');
-  const b=new Uint32Array(1);
-  for(let i=lines.length-1;i>0;i--){crypto.getRandomValues(b);const j=b[0]%(i+1);[lines[i],lines[j]]=[lines[j],lines[i]]}
-  $('names').value=lines.join('\n');
+  const orig=$('names').value.split(/\r?\n/).map(l=>l.trim()).filter(l=>l!=='');
+  const n=orig.length,b=new Uint32Array(1);
+  if(n<2){$('names').value=orig.join('\n');return}
+  const rnd=m=>{let x;const lim=4294967296-(4294967296%m);do{crypto.getRandomValues(b);x=b[0]}while(x>=lim);return x%m};
+  // mga pares na magkatabi sa dating ayos (pati ang dulo-at-simula, kasi pabilog ang roleta)
+  const nb=new Set();for(let i=0;i<n;i++){const a=orig[i],c=orig[(i+1)%n];nb.add(a+'\u0000'+c);nb.add(c+'\u0000'+a)}
+  const kept=l=>{let k=0;for(let i=0;i<n;i++)if(nb.has(l[i]+'\u0000'+l[(i+1)%n]))k++;return k};
+  let best=null,bs=1e9;
+  // ulit-ulitin ang random shuffle hanggang walang natirang magkatabi dati (o ang pinakamalapit doon)
+  for(let t=0;t<400&&bs>0;t++){
+    const l=orig.slice();
+    for(let i=n-1;i>0;i--){const j=rnd(i+1);[l[i],l[j]]=[l[j],l[i]]}
+    const k=kept(l);if(k<bs){bs=k;best=l}
+  }
+  $('names').value=best.join('\n');
 }
 /* ---------- two-screen sync (db) ---------- */
 function pushState(extra){
@@ -1274,7 +1285,11 @@ $('tabList').onclick=()=>setTab('list');$('tabEdit').onclick=()=>setTab('edit');
 $('nsearch').oninput=()=>{rmAsk=null;renderNames()};
 $('nclear').onclick=()=>{$('nsearch').value='';renderNames();$('nsearch').focus()};
 $('names').addEventListener('input',()=>{if($('paneList').style.display!=='none')renderNames()});
-$('names').addEventListener('change',()=>save());
+$('names').addEventListener('change',()=>{
+  // pag tapos mag-type/mag-paste at may auto-shuffle: i-rumble ang pagkakasunod-sunod at i-load agad sa roleta
+  if(!spinning&&$('autoshuf').checked&&nameLines().length>1){shuffleNames();buildPool();toast('Na-shuffle ang mga pangalan')}
+  save();
+});
 // i-save agad kapag isinara ang tab o nagpalit ng app
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&dirty)flushCloud()});
 addEventListener('pagehide',()=>{if(dirty)flushCloud()});
