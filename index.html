@@ -252,8 +252,10 @@ ul#nlist .rm.ask{background:#d1506a;color:#fff;border-color:#d1506a}
   <div class="lmsg" id="lmsg"></div>
   <button class="lnk" id="lmode" style="display:none">Wala pang account? Mag-sign up</button>
   <button class="lnk" id="lout" style="display:none">Mag-logout</button>
-  <button class="lnk" id="loff" style="display:none">Gamitin nang walang login (offline, walang sync)</button>
-  <div class="lfoot">Para sa mga awtorisadong user lamang</div>
+  <button class="ghost" id="lguest" style="width:100%;margin-top:10px">Pumasok bilang Guest (walang login)</button>
+  <div style="font-size:12px;opacity:.75;margin-top:6px">Naka-sync sa cloud ang gawa ng guest, para sa browser na ito.</div>
+  <label style="display:flex;gap:8px;justify-content:center;align-items:center;margin:8px 0">🌐 <select class="ghost langsel" aria-label="Language"><option value="en">English</option><option value="tl">Tagalog</option></select></label>
+  <div class="lfoot">Para sa cloud sync, mag-login ang awtorisadong user</div>
 </div></div>
 <div class="app" id="app">
   <main class="stage" id="stage">
@@ -332,8 +334,10 @@ ul#nlist .rm.ask{background:#d1506a;color:#fff;border-color:#d1506a}
 
     <section class="card" id="acctCard">
       <h2>Account</h2>
+      <label style="display:flex;gap:8px;justify-content:flex-start;align-items:center;margin:8px 0">🌐 <select class="ghost langsel" aria-label="Language"><option value="en">English</option><option value="tl">Tagalog</option></select></label>
       <div class="acct" id="acct" style="display:none"><div class="av" id="acctAv"></div><div class="who"><b id="acctTxt"></b><span id="acctRole"></span></div><button class="ghost" id="logout">Mag-logout</button></div>
       <div class="hint" id="acctOff" style="margin-top:0">Hindi naka-login.</div>
+      <div class="row" id="guestRow" style="display:none"><button class="ghost" id="glogin">Mag-login sa account</button></div>
       <div class="addrow" id="addrow" style="display:none"><input id="addEmail" type="email" placeholder="Email ng idadagdag na user"><button class="ghost" id="addBtn">Idagdag</button></div>
       <div class="hint" id="addHint" style="display:none">Dapat nag-sign up muna ang user bago mo siya maidagdag dito.</div>
     </section>
@@ -362,6 +366,10 @@ const SB_KEY='sb_publishable_aMEtUkhsLJmApWr3sWPRjA_aERVe04E';
 const ROOM='live';            // row id for the live wheel state
 const DATA_ROW='raffle-data'; // row id for saved names + winner history
 let sb=null,dataT=0;
+// Guest mode: hiwalay ang storage para hindi magalaw ang data ng account
+const GUEST_FLAG='raffle-guest';
+let GUEST=false;try{GUEST=!DISPLAY&&localStorage.getItem(GUEST_FLAG)==='1'}catch(e){}
+const STORE=GUEST?'raffle-guest-v1':'raffle-v1';
 function sbErr(e){const m=(e&&(e.message||e.details||e.hint))||String(e);console.warn('Supabase: '+m);const d=document.getElementById('dstat');if(d&&!DISPLAY)d.textContent='Supabase error: '+m}
 let pool=[],history=[],rot=0,spinning=false,muted=false,vol=.7,dur=8;
 let userMuted=false,soundMode='pc',tvSound=false,unlocked=false,winDram=null,winStyle=null;
@@ -391,33 +399,55 @@ const ZROWS=9;
 function zoomOn(on){$('app').classList.toggle('zspin',on&&!DISPLAY);zoomTo(on?1:0)}
 
 /* ---------- storage (optional convenience) ---------- */
-function snap(ts){return{t:$('names').value,h:history,d:dur,v:vol,z:$('zoomchk').checked,tk:$('tickchk').checked,te:$('tens').value,ds:$('dstyle').value,ts:$('tickstyle').value,ut:ts}}
+function snap(ts){return{t:$('names').value,h:history,d:dur,v:vol,z:$('zoomchk').checked,tk:$('tickchk').checked,te:$('tens').value,ds:$('dstyle').value,ts:$('tickstyle').value,dr:$('dram').checked,as:$('autoshuf').checked,ut:ts}}
 function applySnap(d){
   if(typeof d.t==='string')$('names').value=d.t;
   history=Array.isArray(d.h)?d.h:[];dur=d.d||8;vol=d.v??.7;
   $('dur').value=dur;$('vol').value=Math.round(vol*100);
   $('zoomchk').checked=d.z!==false;$('tickchk').checked=d.tk!==false;
+  $('dram').checked=d.dr!==false;$('autoshuf').checked=d.as!==false;
   if(d.te)$('tens').value=d.te;if(d.ds)$('dstyle').value=d.ds;if(d.ts)$('tickstyle').value=d.ts;
 }
-let lastUt=0,dirty=false;
+let lastUt=0,dirty=false,guestId=null,guestBusy=false;
+// Guest cloud sync: anonymous account, sariling row, hiwalay ang session sa totoong login
+async function guestSync(){
+  if(guestId){if(dirty)pushCloud();return}
+  if(guestBusy)return;guestBusy=true;
+  try{
+    if(!window.supabase)throw new Error('offline');
+    sb=sb||window.supabase.createClient(SB_URL,SB_KEY,{auth:{storageKey:'raffle-guest-auth'}});
+    let session=(await sb.auth.getSession()).data.session;
+    if(!session){const a=await sb.auth.signInAnonymously();if(a.error)throw a.error;session=a.data.session}
+    const r=await sb.from('raffle_guest_state').select('state').eq('user_id',session.user.id).maybeSingle();
+    if(r.error)throw r.error;
+    guestId=session.user.id;
+    const cloud=r.data&&r.data.state;
+    if(cloud&&!spinning&&(cloud.ut||0)>lastUt){applySnap(cloud);lastUt=cloud.ut;try{localStorage.setItem(STORE,JSON.stringify(cloud))}catch(e){}durTxt();buildPool();setSync('ok','Naka-sync sa cloud')}
+    else await pushCloud();
+  }catch(e){
+    console.warn('Guest sync:',e&&e.message);
+    setSync('','Naka-save sa device. Hindi pa naka-sync sa cloud.');
+  }finally{guestBusy=false}
+}
+addEventListener('online',()=>{if(GUEST)guestSync()});
 function setSync(k,t){const e=$('sync');if(!e)return;e.className='sync '+k;$('syncTxt').textContent=t}
 function pushCloud(){
-  if(!sb||DISPLAY||!stateRef)return Promise.resolve();
+  if(!sb||DISPLAY||!(stateRef||guestId))return Promise.resolve();
   clearTimeout(dataT);dirty=false;setSync('busy','Sine-save sa cloud…');
   const ut=lastUt||Date.now();
-  return Promise.resolve(sb.from('raffle_state').upsert({id:DATA_ROW,state:snap(ut),updated_at:new Date().toISOString()})).then(r=>{
+  return Promise.resolve((GUEST?sb.from('raffle_guest_state').upsert({user_id:guestId,state:snap(ut),updated_at:new Date().toISOString()}):sb.from('raffle_state').upsert({id:DATA_ROW,state:snap(ut),updated_at:new Date().toISOString()}))).then(r=>{
     if(r.error){dirty=true;sbErr(r.error);setSync('','Hindi na-save sa cloud: '+r.error.message)}
-    else setSync('ok','Naka-save sa cloud · '+new Date().toLocaleTimeString('fil-PH',{hour:'2-digit',minute:'2-digit'}))
+    else setSync('ok','Naka-save sa cloud · '+new Date().toLocaleTimeString(LOC(),{hour:'2-digit',minute:'2-digit'}))
   }).catch(e=>{dirty=true;setSync('','Hindi na-save sa cloud')});
 }
 function saveCloud(){if(!sb||DISPLAY)return;dirty=true;clearTimeout(dataT);dataT=setTimeout(pushCloud,500)}
 function flushCloud(){clearTimeout(dataT);return pushCloud()}
 function save(){
   lastUt=Date.now();
-  try{localStorage.setItem('raffle-v1',JSON.stringify(snap(lastUt)))}catch(e){}
+  try{localStorage.setItem(STORE,JSON.stringify(snap(lastUt)))}catch(e){if(GUEST)toast('Hindi ma-save sa device na ito')}
   saveCloud();
 }
-function restore(){try{const s=JSON.parse(localStorage.getItem('raffle-v1')||'null');if(s){applySnap(s);lastUt=s.ut||0;return true}}catch(e){}return false}
+function restore(){try{const s=JSON.parse(localStorage.getItem(STORE)||'null');if(s){applySnap(s);lastUt=s.ut||0;return true}}catch(e){}return false}
 
 /* ---------- pool ---------- */
 function dedupeText(){
@@ -453,7 +483,7 @@ function render(){
     const li=document.createElement('li');
     const n=document.createElement('span');n.className='n';n.textContent=history.length-i;
     const nm=document.createElement('span');nm.textContent=h.name;
-    const t=document.createElement('span');t.className='t';t.textContent=new Date(h.time).toLocaleTimeString('fil-PH',{hour:'2-digit',minute:'2-digit'});
+    const t=document.createElement('span');t.className='t';t.textContent=new Date(h.time).toLocaleTimeString(LOC(),{hour:'2-digit',minute:'2-digit'});
     li.append(n,nm,t);ol.appendChild(li);
   });
   draw();if(!DISPLAY&&!spinning)pushState();
@@ -505,7 +535,7 @@ function draw(){
   if(n===0){
     ctx.beginPath();ctx.arc(c,c,R,0,TAU);ctx.fillStyle='#f4f1fa';ctx.fill();
     ctx.fillStyle='#8a859c';ctx.textAlign='center';ctx.font=`600 ${c*.05}px Inter,sans-serif`;
-    ctx.fillText(history.length?'Tapos na — wala nang natitira':'Magdagdag ng mga pangalan',c,c);
+    ctx.fillText(tr(history.length?'Tapos na — wala nang natitira':'Magdagdag ng mga pangalan'),c,c);
   }else{
     const seg=TAU/n;
     for(let i=0;i<n;i++){
@@ -581,7 +611,7 @@ function drawOld(){
   if(n===0){
     ctx.beginPath();ctx.arc(c,c,R,0,7);ctx.fillStyle='#f4f1fa';ctx.fill();
     ctx.fillStyle='#8a859c';ctx.textAlign='center';ctx.font=`600 ${c*.05}px Inter,sans-serif`;
-    ctx.fillText(history.length?'Tapos na — wala nang natitira':'Magdagdag ng mga pangalan',c,c);
+    ctx.fillText(tr(history.length?'Tapos na — wala nang natitira':'Magdagdag ng mga pangalan'),c,c);
   }else{
     const seg=Math.PI*2/n;
     for(let i=0;i<n;i++){
@@ -923,8 +953,8 @@ function celebrate(){
 /* ---------- export ---------- */
 function csvText(){
   const q=s=>'"'+String(s).replace(/"/g,'""')+'"';
-  let out='\ufeffNo.,Pangalan,Petsa,Oras\r\n';
-  history.forEach((h,i)=>{const d=new Date(h.time);out+=[i+1,q(h.name),q(d.toLocaleDateString('fil-PH')),q(d.toLocaleTimeString('fil-PH'))].join(',')+'\r\n'});
+  let out='\ufeffNo.,'+tr('Pangalan')+','+tr('Petsa')+','+tr('Oras')+'\r\n';
+  history.forEach((h,i)=>{const d=new Date(h.time);out+=[i+1,q(h.name),q(d.toLocaleDateString(LOC())),q(d.toLocaleTimeString(LOC()))].join(',')+'\r\n'});
   return out;
 }
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('show'),2200)}
@@ -937,10 +967,10 @@ async function exportCsv(){
     if(window.ExcelJS){
       const GOLD='FFB58A40',NAVY='FF2E2455',CREAM='FFFFF9EA',PAPER='FFFFFEFB',INK='FF2E2A3D',GOLDLT='FFF6E3AE',HEAD='FFF3E3BD',LINE='FFEADFC8';
       const wb=new ExcelJS.Workbook();wb.creator='Raffle Roleta';wb.created=new Date();
-      const ws=wb.addWorksheet('Mga Nanalo',{
+      const ws=wb.addWorksheet(tr('Mga Nanalo'),{
         views:[{showGridLines:false,state:'frozen',ySplit:4}],
         pageSetup:{orientation:'portrait',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0,horizontalCentered:true,printTitlesRow:'1:4',margins:{left:.6,right:.6,top:.75,bottom:.75,header:.3,footer:.3}},
-        headerFooter:{oddFooter:'&C&"Georgia,Italic"&9Pahina &P ng &N'}
+        headerFooter:{oddFooter:'&C&"Georgia,Italic"&9'+(LANG==='en'?'Page &P of &N':'Pahina &P ng &N')}
       });
       ws.columns=[{width:8},{width:46},{width:22},{width:14}];
       const fill=c=>({type:'pattern',pattern:'solid',fgColor:{argb:c}});
@@ -949,18 +979,18 @@ async function exportCsv(){
       t.font={name:'Georgia',size:24,bold:true,color:{argb:GOLDLT}};t.alignment={horizontal:'center',vertical:'middle'};
       ws.getRow(1).height=48;
       ws.mergeCells('A2:D2');const st=ws.getCell('A2');
-      st.value='Opisyal na Listahan ng mga Nanalo  ·  '+now.toLocaleDateString('fil-PH',{year:'numeric',month:'long',day:'numeric'});
+      st.value=(LANG==='en'?'Official List of Winners':'Opisyal na Listahan ng mga Nanalo')+'  ·  '+now.toLocaleDateString(LOC(),{year:'numeric',month:'long',day:'numeric'});
       st.font={name:'Georgia',size:11,italic:true,color:{argb:'FFD9B46A'}};st.alignment={horizontal:'center',vertical:'middle'};
       ws.getRow(2).height=24;
       ['A','B','C','D'].forEach(c=>{ws.getCell(c+'1').fill=fill(NAVY);ws.getCell(c+'2').fill=fill(NAVY);ws.getCell(c+'2').border={bottom:{style:'medium',color:{argb:GOLD}}}});
       ws.getRow(3).height=8;
-      const hr=ws.getRow(4);hr.values=['No.','Pangalan','Petsa','Oras'];hr.height=28;
+      const hr=ws.getRow(4);hr.values=['No.',tr('Pangalan'),tr('Petsa'),tr('Oras')];hr.height=28;
       hr.eachCell((c,i)=>{c.font={name:'Georgia',size:12,bold:true,color:{argb:NAVY}};c.fill=fill(HEAD);
         c.alignment={horizontal:i===2?'left':'center',vertical:'middle',indent:i===2?1:0};
         c.border={top:{style:'thin',color:{argb:GOLD}},bottom:{style:'medium',color:{argb:GOLD}}}});
       history.forEach((h,i)=>{
         const d=new Date(h.time);
-        const r=ws.addRow([i+1,h.name,d.toLocaleDateString('fil-PH',{year:'numeric',month:'short',day:'numeric'}),d.toLocaleTimeString('fil-PH',{hour:'2-digit',minute:'2-digit'})]);
+        const r=ws.addRow([i+1,h.name,d.toLocaleDateString(LOC(),{year:'numeric',month:'short',day:'numeric'}),d.toLocaleTimeString(LOC(),{hour:'2-digit',minute:'2-digit'})]);
         r.height=26;
         r.eachCell((c,col)=>{
           c.fill=fill(i%2?CREAM:PAPER);
@@ -971,7 +1001,7 @@ async function exportCsv(){
       });
       const last=ws.rowCount+1;
       ws.mergeCells('A'+last+':D'+last);const ft=ws.getCell('A'+last);
-      ft.value='Kabuuang nanalo: '+history.length;
+      ft.value=(LANG==='en'?'Total winners: ':'Kabuuang nanalo: ')+history.length;
       ft.font={name:'Georgia',size:11,italic:true,color:{argb:GOLD}};ft.alignment={horizontal:'right',vertical:'middle',indent:1};
       ws.getRow(last).height=28;
       ['A','B','C','D'].forEach(c=>{ws.getCell(c+last).border={top:{style:'medium',color:{argb:GOLD}}}});
@@ -985,7 +1015,7 @@ async function exportCsv(){
   }
 }
 function copyText(){
-  const txt='No.\tPangalan\tPetsa\tOras\n'+history.map((h,i)=>{const d=new Date(h.time);return [i+1,h.name,d.toLocaleDateString('fil-PH'),d.toLocaleTimeString('fil-PH')].join('\t')}).join('\n');
+  const txt=['No.',tr('Pangalan'),tr('Petsa'),tr('Oras')].join('\t')+'\n'+history.map((h,i)=>{const d=new Date(h.time);return [i+1,h.name,d.toLocaleDateString(LOC()),d.toLocaleTimeString(LOC())].join('\t')}).join('\n');
   try{navigator.clipboard.writeText(txt)}catch(e){const a=document.createElement('textarea');a.value=txt;document.body.appendChild(a);a.select();try{document.execCommand('copy')}catch(_){}a.remove()}
 }
 
@@ -1082,7 +1112,17 @@ async function startSync(){
     if(!DISPLAY){const m=(e&&e.message)||String(e);$('dstat').textContent='Walang koneksyon sa Supabase ('+m+') — gumagana pa rin ang roleta mag-isa.'}
   }
 }
+function enterGuest(){
+  showLogin(false);stateRef=null;live=false;
+  $('acct').style.display='none';$('acctOff').style.display='';$('guestRow').style.display='';
+  $('acctOff').textContent='Guest mode: naka-save sa device na ito at sa cloud ang huli mong ginawa.';
+  $('openDisp').disabled=$('cpDisp').disabled=$('sndmode').disabled=true;
+  $('dstat').textContent='Kailangang mag-login para magamit ang TV display.';
+  setSync('busy','Kumokonekta sa cloud…');
+  guestSync();
+}
 async function initSync(){
+  if(GUEST){enterGuest();return}
   try{
     if(!window.supabase)throw new Error('Hindi na-load ang Supabase library');
     sb=window.supabase.createClient(SB_URL,SB_KEY);
@@ -1093,11 +1133,21 @@ async function initSync(){
   }catch(e){
     // walang koneksyon / hindi ma-load: payagan ang offline na paggamit
     const m=(e&&e.message)||String(e);
-    showLogin(true);lstate('form');lmsg('Hindi makakonekta ('+m+').');$('loff').style.display='';
+    showLogin(true);lstate('form');lmsg('Hindi makakonekta ('+m+'). Puwede kang pumasok bilang Guest.');
   }
 }
 $('lmode').onclick=()=>setMode(authMode==='in'?'up':'in');
-$('loff').onclick=()=>{showLogin(false);stateRef=null;live=false;if(!DISPLAY)$('dstat').textContent='Offline mode — walang login at walang sync.'};
+$('lguest').onclick=()=>{
+  try{localStorage.setItem(GUEST_FLAG,'1')}catch(e){lmsg('Naka-block ang storage ng browser, kaya hindi magagamit ang Guest.');return}
+  location.hash='';location.reload();
+};
+$('glogin').onclick=()=>{if(spinning){toast('Hintayin munang matapos ang ikot');return}save();try{localStorage.removeItem(GUEST_FLAG)}catch(e){}location.reload()};
+if(DISPLAY)$('lguest').style.display='none';
+// guest: i-save habang nagta-type at bago umalis
+$('names').addEventListener('input',()=>{if(GUEST)save()});
+$('dram').addEventListener('change',()=>save());$('autoshuf').addEventListener('change',()=>save());
+document.addEventListener('visibilitychange',()=>{if(GUEST&&document.visibilityState==='hidden')save()});
+addEventListener('pagehide',()=>{if(GUEST)save()});
 $('lout').onclick=$('logout').onclick=async()=>{try{await flushCloud()}catch(e){}try{await sb.auth.signOut()}catch(e){location.reload()}};
 $('lshow').onclick=()=>{const p=$('lpass'),h=p.type==='password';p.type=h?'text':'password';$('lshow').textContent=h?'Itago':'Ipakita'};
 ['lemail','lpass'].forEach(id=>$(id).addEventListener('keydown',e=>{if(e.key==='Enter')$('lgo').click()}));
@@ -1121,7 +1171,6 @@ $('lgo').onclick=async()=>{
   }catch(e){
     const m=(e&&e.message)||String(e);
     lmsg(/invalid login/i.test(m)?'Mali ang email o password.':/not confirmed/i.test(m)?'I-confirm muna ang email mo (tingnan ang inbox).':m);
-    if(/fetch|network/i.test(m))$('loff').style.display='';
   }finally{$('lgo').disabled=false}
 };
 $('addBtn').onclick=async()=>{
@@ -1288,6 +1337,43 @@ document.addEventListener('keydown',e=>{
 new ResizeObserver(size).observe($('wrap'));
 addEventListener('resize',size);
 
+/* ---------- wika: English (default) o Tagalog ---------- */
+let LANG='en';try{if(localStorage.getItem('raffle-lang')==='tl')LANG='tl'}catch(e){}
+const EN={"MAG-LOGIN PARA MAKAPASOK": "LOG IN TO CONTINUE", "Sandali lang…": "Please wait…", "pangalan@email.com": "name@email.com", "Hindi bababa sa 6 na character": "At least 6 characters", "Ipakita": "Show", "Itago": "Hide", "MAG-LOGIN": "LOG IN", "MAG-SIGN UP": "SIGN UP", "GUMAWA NG BAGONG ACCOUNT": "CREATE A NEW ACCOUNT", "Wala pang account? Mag-sign up": "No account yet? Sign up", "May account na? Mag-login": "Already have an account? Log in", "Mag-logout": "Log out", "Pumasok bilang Guest (walang login)": "Continue as Guest (no login)", "Naka-sync sa cloud ang gawa ng guest, para sa browser na ito.": "Guest work syncs to the cloud, tied to this browser.", "Para sa cloud sync, mag-login ang awtorisadong user": "Authorized users log in for cloud sync", "Tunog": "Sound", "⛶ Buong screen (TV)": "⛶ Full screen (TV)", "✕ Lumabas sa TV mode": "✕ Exit TV mode", "IKOT": "SPIN", "🔊 I-click ang screen para sa tunog · F ": " fullscreen=🔊 Click the screen for sound · F = fullscreen", "Mga pangalan": "Names", "Listahan": "List", "I-paste / I-edit": "Paste / Edit", "Hanapin ang pangalan…": "Search a name…", "Burahin ang search": "Clear search", "I-click ang ✕ para tanggalin": "Click ✕ to remove", "Isang pangalan kada linya (i-paste dito)": "One name per line (paste here)", "I-load sa roleta": "Load to wheel", "Mag-upload (.txt / .csv)": "Upload (.txt / .csv)", "🔀 I-shuffle": "🔀 Shuffle", "Auto-shuffle pagka-upload": "Auto-shuffle after upload", "Eksakto ang pangalan na ilalagay — walang babaguhin. Natitira sa roleta:": "Names are used exactly as entered. Left on the wheel:", "Hindi pa nakakonekta": "Not connected yet", "History ng nanalo": "Winner history", "⬇ I-export (Excel)": "⬇ Export (Excel)", "Kopyahin": "Copy", "🗑 I-clear ang results": "🗑 Clear results", "Ang “I-clear ang results” ay magbubura ng history ng nanalo at": "“Clear results” erases the winner history and", "ibabalik sa roleta ang mga pangalan nila": "returns their names to the wheel", ". Hindi nito gagalawin ang listahan ng pangalan. Magtatanong muna bago magbura.": ". The name list is not changed. You will be asked first.", "I-install bilang app": "Install as an app", "⬇ I-install ang app": "⬇ Install the app", "Bilis ng ikot": "Spin speed", "Mabilis": "Fast", "Mabagal": "Slow", "I-zoom ang pangalan habang umiikot (yung tapat ng pointer lang ang makikita)": "Zoom names while spinning (only those at the pointer)", "Dalawang monitor (TV)": "Two monitors (TV)", "Buksan ang display window, i-drag sa TV/projector, i-click ang loob nito at pindutin ang": "Open the display window, drag it to the TV/projector, click inside it and press", "para fullscreen. Ang roleta lang ang makikita roon, eksaktong kasabay ng nasa PC mo. Dito sa PC ang settings.": "for fullscreen. It shows only the wheel, in sync with your PC. Settings stay on the PC.", "🖥 Buksan ang TV display": "🖥 Open TV display", "Kopyahin ang link": "Copy link", "Saan ang tunog": "Sound output", "Sa PC lang": "PC only", "Sa PC at TV": "PC and TV", "Sa TV lang": "TV only", "Lakas": "Volume", "Tunog ng roleta (tik-tik-tik habang umiikot)": "Wheel ticking while spinning", "Tunog ng tik": "Tick sound", "Malambot na tok (kahoy)": "Soft knock (wood)", "Napakahina (felt, malalim)": "Very quiet (felt, deep)", "Banayad na pop (bula)": "Gentle pop (bubble)", "Tik (dating tunog)": "Tick (original)", "▶ Pakinggan": "▶ Preview", "Nakakakabang tunog": "Tension sound", "Wala": "None", "Suspense (mas nakakakaba)": "Suspense (more intense)", "Dramatic na pag-announce ng nanalo (drumroll)": "Dramatic winner announcement (drumroll)", "Tunog ng drumroll": "Drumroll sound", "Malambot na drumroll": "Soft drumroll", "Timpani (malalim at bilog)": "Timpani (deep and round)", "Kampana (walang tambol, mahinahon)": "Chime (no drums, calm)", "Klasiko (mas malakas)": "Classic (louder)", "Mapanganib na bahagi": "Danger zone", "Buburahin nito ang": "This erases", "lahat ng pangalan at ang history ng nanalo": "all names and the winner history", ". Hindi na ito mababawi.": ". This cannot be undone.", "⚠ I-reset lahat": "⚠ Reset everything", "Hindi naka-login.": "Not logged in.", "Mag-login sa account": "Log in to account", "Email ng idadagdag na user": "Email of user to add", "Idagdag": "Add", "Dapat nag-sign up muna ang user bago mo siya maidagdag dito.": "The user must sign up before you can add them.", "NANALO!": "WINNER!", "ANG NANALO AY...": "THE WINNER IS...", "SUSUNOD": "NEXT", "I-reset ang lahat?": "Reset everything?", "⬇ I-export muna": "⬇ Export first", "Kanselahin": "Cancel", "Oo, i-reset lahat": "Yes, reset all", "I-clear ang results?": "Clear results?", "Oo, i-clear": "Yes, clear", "May magkaparehong pangalan": "Duplicate names found", "OK, sige": "OK", "Wala pang nanalo.": "No winners yet.", "Sine-save sa cloud…": "Saving to cloud…", "Hindi na-save sa cloud": "Not saved to cloud", "Hindi ma-save sa device na ito": "Could not save on this device", "Naka-sync sa cloud": "Synced to cloud", "HINDI PA NAAPRUBAHAN": "NOT YET APPROVED", "Konektado sa Supabase — handa na ang sync sa display window ✓": "Connected to Supabase. Display window sync is ready ✓", "Guest mode: naka-save sa device na ito at sa cloud ang huli mong ginawa.": "Guest mode: your last work is saved on this device and in the cloud.", "Kumokonekta sa cloud…": "Connecting to cloud…", "Naka-save sa device. Hindi pa naka-sync sa cloud.": "Saved on device. Not yet synced to cloud.", "Kailangang mag-login para magamit ang TV display.": "Log in to use the TV display.", "Guest: naka-save sa device na ito": "Guest: saved on this device", "Naka-block ang storage ng browser, kaya hindi magagamit ang Guest.": "Browser storage is blocked, so Guest is unavailable.", "Hintayin munang matapos ang ikot": "Wait for the spin to finish", "Walang koneksyon sa Supabase.": "No connection to Supabase.", "Ilagay ang email at password.": "Enter your email and password.", "Hindi bababa sa 6 na character ang password.": "Password must be at least 6 characters.", "Nagawa na ang account. Tingnan ang email mo para i-confirm, saka mag-login.": "Account created. Check your email to confirm, then log in.", "Mali ang email o password.": "Wrong email or password.", "I-confirm muna ang email mo (tingnan ang inbox).": "Confirm your email first (check your inbox).", "Walang account na may ganyang email — mag-sign up muna siya.": "No account with that email. They need to sign up first.", "Walang tumugma sa hinahanap.": "No matches.", "Wala pang pangalan. I-upload o i-paste muna.": "No names yet. Upload or paste some.", "Nanalo na": "Already won", "Tanggalin": "Remove", "Sigurado?": "Sure?", "Nakabukas ka na sa app mode ✓": "You are already in app mode ✓", "Gagawing app na may sariling icon at window.": "Make it an app with its own icon and window.", "iPhone/iPad: pindutin ang Share, tapos “Add to Home Screen”.": "iPhone/iPad: tap Share, then “Add to Home Screen”.", "Chrome/Edge: pindutin ang icon na ⊕ o “Install” sa address bar, o ⋮ menu → “I-install ang app”.": "Chrome/Edge: click ⊕ or “Install” in the address bar, or the ⋮ menu → “Install app”.", "Na-install na ang app ✓": "App installed ✓", "Wheel-only mode. Space = ikot · F = labas · M = mute=Wheel-only mode. Space = spin · F = exit · M ": " mute", "Na-shuffle ang mga pangalan": "Names shuffled", "Na-load ang mga pangalan": "Names loaded", "Naka-mute ang tunog sa PC": "PC sound is muted", "Hindi mabuksan dito — nakopya ang link, i-paste sa bagong window": "Cannot open here. Link copied; paste it in a new window", "Nakopya ang link ng TV display": "TV display link copied", "Wala pang history": "No history yet", "Nakopya — i-paste sa Excel o Notes": "Copied. Paste into Excel or Notes", "Wala pang results na buburahin": "No results to clear", "Wala pang buburahin": "Nothing to erase", "Na-reset na: wala nang pangalan at results": "Reset: all names and results erased", "Na-clear ang results — bumalik na sa roleta ang mga nanalo": "Results cleared. Winners are back on the wheel", "Wala pang history na ie-export": "No history to export yet", "Na-export na ang results": "Results exported", "Hindi makapag-download dito — nakopya ang results, i-paste sa Excel": "Cannot download here. Results copied; paste into Excel", "Tapos na — wala nang natitira": "All done, no names left", "Magdagdag ng mga pangalan": "Add some names", "Mga Nanalo": "Winners", "Pangalan": "Name", "Petsa": "Date", "Oras": "Time", "Wheel-only mode. Space = ikot · F = labas · M = mute": "Wheel-only mode. Space = spin · F = exit · M = mute", "🔊 I-click ang screen para sa tunog · F = fullscreen": "🔊 Click the screen for sound · F = fullscreen"},RX=[["^(\\d+) pangalan sa roleta$", "$1 names on the wheel"], ["^(\\d+) sa (\\d+) pangalan$", "$1 of $2 names"], ["^(\\d+) pangalan$", "$1 names"], ["^Tagal ng ikot: mga (\\d+) segundo$", "Spin time: about $1 seconds"], ["^Na-upload: (\\d+) pangalan sa roleta$", "Uploaded: $1 names on the wheel"], ["^(.*)  —  (\\d+) beses \\(inalis ang (\\d+)\\)$", "$1  —  $2 times (removed $3)"], ["^Hindi pwedeng.*Inalis ko ang (\\d+) na kopya.*$", "Duplicate names are not allowed. Removed $1 copies, keeping one of each:"], ["^Naka-save sa cloud · (.*)$", "Saved to cloud · $1"], ["^Hindi na-save sa cloud: (.*)$", "Not saved to cloud: $1"], ["^Hindi pa pinapayagan ang account na (.*)\\. Ipasabi.*$", "The account $1 is not allowed yet. Ask the owner to add your email."], ["^Walang koneksyon sa Supabase \\((.*)\\) —.*$", "No connection to Supabase ($1). The wheel still works on its own."], ["^Hindi makakonekta \\((.*)\\)\\..*$", "Cannot connect ($1). You can continue as Guest."], ["^Naidagdag na: (.*)$", "Added: $1"], ["^Tinanggal: (.*)$", "Removed: $1"], ["^Tanggalin si (.*)$", "Remove $1"], ["^Ipinapakita ang unang (\\d+) .*$", "Showing the first $1. Search to find others."], ["^Mabubura ang lahat ng pangalan \\((\\d+)\\) at ang (\\d+) .*$", "All names ($1) and $2 winners in the history will be erased. This cannot be undone."], ["^Mabubura ang (\\d+) na nanalo.*$", "$1 winners will be erased from the history and returned to the wheel. The name list stays."]].map(r=>[new RegExp(r[0]),r[1]]);
+function tr(v){
+  if(LANG!=='en')return v;
+  const k=v.replace(/\s+/g,' ').trim(),c=v.trim();if(!k)return v;
+  let o=Object.prototype.hasOwnProperty.call(EN,k)?EN[k]:null;
+  if(o===null)for(const [x,y] of RX)if(x.test(c)){o=c.replace(x,y);break}
+  return o===null?v:v.match(/^\s*/)[0]+o+v.match(/\s*$/)[0];
+}
+const LOC=()=>LANG==='en'?'en-PH':'fil-PH';
+const seenTx=new WeakMap();
+function trOne(n,key,get,set){
+  let m=seenTx.get(n);if(!m)seenTx.set(n,m={});
+  const cur=get();let r=m[key];
+  if(!r||cur!==r.out)r=m[key]={src:cur};
+  r.out=tr(r.src);if(r.out!==cur)set(r.out);
+}
+function trTree(n){
+  if(n.nodeType===3){
+    const p=n.parentElement;
+    if(p&&!p.closest('script,style,textarea,.nn,#wname,#acctTxt'))trOne(n,'t',()=>n.nodeValue,v=>n.nodeValue=v);
+  }else if(n.nodeType===1){
+    ['placeholder','title','aria-label'].forEach(a=>{if(n.hasAttribute(a))trOne(n,a,()=>n.getAttribute(a),v=>n.setAttribute(a,v))});
+    n.childNodes.forEach(trTree);
+  }
+}
+new MutationObserver(l=>l.forEach(m=>{if(m.type==='childList')m.addedNodes.forEach(trTree);else trTree(m.target)}))
+  .observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['placeholder','title','aria-label']});
+function setLang(l){
+  LANG=l;try{localStorage.setItem('raffle-lang',l)}catch(e){}
+  document.documentElement.lang=l==='en'?'en':'fil';
+  document.querySelectorAll('.langsel').forEach(x=>x.value=l);
+  trTree(document.body);
+}
+document.querySelectorAll('.langsel').forEach(x=>x.onchange=()=>{setLang(x.value);render();draw()});
+setLang(LANG);
 const hadLocal=restore();durTxt();
 if(!hadLocal&&!$('names').value)$('names').value='Maria Santos\nJuan Dela Cruz\nAna Reyes\nPedro Garcia\nLiza Mendoza\nMark Villanueva\nCarla Bautista\nJose Ramos';
 buildPool();size();initSync();recalcMute();
